@@ -60,3 +60,55 @@ jobs:
         run: |
           docker push "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:latest"
+
+
+      - name: Desplegar la aplicacion en Render
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+
+          API="https://api.render.com/v1/services/$RENDER_SERVICE_ID"
+          PAYLOAD=$(jq -n --arg image "$IMAGE:$GITHUB_SHA" '{imageUrl: $image}')
+
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            --connect-timeout 15 --max-time 60 \
+            --request POST \
+            --url "$API/deploys" \
+            --header "Authorization: Bearer $RENDER_API_KEY" \
+            --header "Content-Type: application/json" \
+            --data "$PAYLOAD") || {
+            printf '%s\n' "$RESPONSE"
+            exit 1
+          }
+
+          DEPLOY_ID=$(printf '%s' "$RESPONSE" | jq -er '.id')
+          echo "Despliegue iniciado. Esperando confirmacion de Render..."
+
+          for intento in $(seq 1 90); do
+            RESPONSE=$(curl --fail-with-body --silent --show-error \
+              --connect-timeout 15 --max-time 30 \
+              --url "$API/deploys/$DEPLOY_ID" \
+              --header "Authorization: Bearer $RENDER_API_KEY")
+
+            STATUS=$(printf '%s' "$RESPONSE" | jq -er '.status')
+            echo "Estado del despliegue: $STATUS"
+
+            case "$STATUS" in
+              live)
+                echo "Aplicacion desplegada correctamente."
+                exit 0
+                ;;
+              build_failed|update_failed|pre_deploy_failed|canceled|deactivated)
+                echo "El despliegue fallo. Revisa los registros de Render."
+                exit 1
+                ;;
+            esac
+
+            sleep 10
+          done
+
+          echo "Se agoto el tiempo de espera del despliegue."
+          exit 1
+          
